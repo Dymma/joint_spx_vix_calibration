@@ -2,3 +2,6 @@ data
 papers
 documentation
 figures
+
+git rm --cached .DS_Store
+

@@ -1,8 +1,5 @@
 function results = plot_post_calibration(theta_params, sink_info, G, market, opts)
-% PLOT_POST_CALIBRATION  Guyon (2020) Figures 9.1, 9.2, 9.3 + residual map.
-%
-% PRICING: Uses stable_wsum (= Sinkhorn's stable_weighted_sum, NO division).
-% VISUALIZATION: Uses normalized w_star (shift-exp-normalize).
+% Guyon (2020) Figures 9.1, 9.2, 9.3 + residual map.
 %
 % Figure 9.1 (Smile calibration):
 %   Top:    S1 smile, VIX smile, S2 smile  (Market dots vs Model line)
@@ -47,9 +44,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     theta = theta_params.theta;
     nT = G.nT;  nv = G.nv;  nz = G.nz;
 
-    % =====================================================================
-    % 1. Build log_base_w IDENTICALLY to guyon_sinkhorn.m
-    % =====================================================================
+    % Build log_base_w IDENTICALLY to guyon_sinkhorn.m
     w_s = max(G.mu1 .* G.ws, 1e-300);
     w_v = max(G.muV .* G.wv, 1e-300);
     w_z = max(G.wz, 1e-300);
@@ -74,9 +69,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     s2 = F12 .* s1_3 .* exp(log_ratio);
     L_val = -2 / delta .* log_ratio;
 
-    % =====================================================================
-    % 2. Marginalize in log-space (same as Sinkhorn)
-    % =====================================================================
+    % Marginalize in log-space (same as Sinkhorn)
     log_R_s1 = zeros(nT, 1);
     for j = 1:nT
         slice = reshape(log_w_full(j,:,:), [], 1);
@@ -99,22 +92,20 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         end
     end
 
-    % Normalization check
+    % norm check
     all_lw = log_w_full(:);
     fin_lw = all_lw(isfinite(all_lw));
     mx_all = max(fin_lw);
     log_Z = mx_all + log(sum(exp(fin_lw - mx_all)));
     fprintf('Mass check: exp(log_Z) = %.12f\n', exp(log_Z));
 
-    % =====================================================================
-    % 3. FITTED PRICES via stable_wsum (= Sinkhorn's method, NO division)
-    % =====================================================================
+    % fitted prices
     C1_fitted = zeros(size(K1_sink));
     for i = 1:numel(K1_sink)
         C1_fitted(i) = stable_wsum(max(G.s1 - K1_sink(i), 0), log_R_s1);
     end
 
-    % Debug Plot
+    % debug
     fh_s1_price = figure('Color','w','Position',[100 100 800 450],'Visible',opts.visible);
     plot(K1_sink, C1_sink, 'ro', 'MarkerFaceColor', 'r'); hold on;
     plot(K1_sink, C1_fitted, 'b-', 'LineWidth', 1.5);
@@ -151,14 +142,11 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     results.Cv_fitted = Cv_fitted;
     results.C2_fitted = C2_fitted;
 
-    % Price errors
     print_err('S1',  C1_fitted, C1_sink);
     print_err('VIX', Cv_fitted, Cv_sink);
     print_err('S2',  C2_fitted, C2_sink);
 
-    % =====================================================================
-    % 4. Normalized w_star for VISUALIZATION
-    % =====================================================================
+    % norm w_star
     mx = max(log_w_full(:));
     w_star = exp(log_w_full - mx);
     w_star = w_star / sum(w_star(:));
@@ -168,11 +156,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     n_live = sum(live);
     fprintf('Live nodes: %d/%d\n', n_live, numel(live));
 
-    % =====================================================================
-    % 5. Conditional moments (per-node, log-space normalized per z)
-    %    E[(S2-S1)/S1 | S1,V]  — martingale: should be F12-1 ≈ 0
-    %    E[(L(S2/S1)-V^2)/V^2 | S1,V]  — dispersion: should be 0
-    % =====================================================================
+    % conditional moments
     mart_cond = zeros(nT, nv);   % E[(S2-S1)/S1 | S1,V]
     disp_cond = zeros(nT, nv);   % E[(L(S2/S1)-V^2)/V^2 | S1,V]
     for j = 1:nT
@@ -201,9 +185,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     results.mart_cond = mart_cond;
     results.disp_cond = disp_cond;
 
-    % =====================================================================
-    % 6. Local VIX: VIXloc^2(s1) = E[V^2 | S1=s1]
-    % =====================================================================
+    % local vix
     p_s1_marginal = sum(w_jl, 2);
     VIXloc_sq = zeros(nT, 1);
     for j = 1:nT
@@ -216,9 +198,8 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     results.p_s1_v = w_jl;
     results.VIXloc = VIXloc;
 
-    % =====================================================================
-    % 7. Normalized return R = ln(S2/(F12*S1))/(V*sqrt(tau)) + V*sqrt(tau)/2
-    % =====================================================================
+    % norm return R
+
     w_all = w_star(:);
     R_all = zeros(nT*nv*nz, 1);
     idx = 0;
@@ -243,9 +224,8 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     results.R_all = R_all; results.w_all = w_all;
     results.R_mean = E_R; results.R_std = std_R; results.R_skew = skew_R;
 
-    % =====================================================================
-    % 8. Forward-starting smile: IV of (S2/(F12*S1) - K)+
-    % =====================================================================
+    % fwd starting smile
+
     K_fwd = linspace(0.7, 1.4, 50)';
     C_fwd = zeros(size(K_fwd));
     ratio_all = s2 ./ (F12 .* repmat(s1_3, [1,nv,nz]));
@@ -259,9 +239,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     end
     results.K_fwd = K_fwd; results.C_fwd = C_fwd; results.iv_fwd = iv_fwd;
 
-    % =====================================================================
-    % 9. DS/DL residual map
-    % =====================================================================
+    % ds/dl residuals
     res_map = zeros(nT, nv);
     for j = 1:nT
         for l = 1:nv
@@ -283,11 +261,8 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
     results.res_map = live_res;
     results.w_star = w_star; results.s2 = s2; results.L_val = L_val; results.w_jl = w_jl;
 
-    % =====================================================================
-    % FIGURE 9.1: Smile calibration (matches Guyon paper exactly)
-    %   Top:    S1, VIX, S2 smiles
-    %   Bottom: E[(S2-S1)/S1|S1,V]  and  E[(L(S2/S1)-V^2)/V^2|S1,V]
-    % =====================================================================
+    % FIGURE 9.1: Smile calibration
+
     if opts.plot_smiles
         fh = figure('Color','w','Position',[50 300 1500 750],'Visible',opts.visible);
 
@@ -307,7 +282,6 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         title(sprintf('Smile of SPX as of %s, T_2 = %.0f days', ...
             datestr(market.t_snap,'mmm d, yyyy'), T2_val*365));
 
-        % --- Bottom row: conditional prices (Guyon style) ---
         % Mask dead nodes
         mart_plot = mart_cond;
         disp_plot = disp_cond;
@@ -341,9 +315,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         results.fig_smiles = fh;
     end
 
-    % =====================================================================
-    % FIGURE 9.2: Model properties (matches Guyon paper)
-    % =====================================================================
+    % FIGURE 9.2: Model properties
     if opts.plot_properties
         fh = figure('Color','w','Position',[50 50 1300 900],'Visible',opts.visible);
 
@@ -362,7 +334,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         title('Local VIX');
         grid on;
 
-        % Conditional distribution P(S2|S1,V)
+        % cond distribution P(S2|S1,V)
         subplot(2,3,3);
         s1_q = quantile(G.s1, [.2 .5 .8]);
         v_q  = quantile(G.v, [.2 .5 .8]);
@@ -386,7 +358,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         if numel(legs) <= 12, legend(legs, 'Location','Best', 'FontSize',6); end
         grid on;
 
-        % Normalized return
+        % norm return
         subplot(2,3,4);
         Re = linspace(-4, 4, 80);
         Rc = (Re(1:end-1) + Re(2:end)) / 2;
@@ -422,13 +394,11 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         results.fig_properties = fh;
     end
 
-    % =====================================================================
-    % FIGURE 9.3: Optimal portfolio (matches Guyon paper)
-    %   u1*(s1) = Σ a1_K (s1-K)+     (call portfolio only, no linear term)
+    % FIGURE 9.3: Optimal portfolio
+    %   u1*(s1) = Σ a1_K (s1-K)+ 
     %   uV*(v)  = Σ aV_K (v-K)+
     %   u2*(s2) = Σ a2_K (s2-K)+
-    %   Delta_S*(s1,v), Delta_L*(s1,v)
-    % =====================================================================
+    %   delta_S*(s1,v), Delta_L*(s1,v)
     if opts.plot_portfolio
         fh = figure('Color','w','Position',[100 100 1400 750],'Visible',opts.visible);
 
@@ -497,9 +467,7 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
         results.fig_portfolio = fh;
     end
 
-    % =====================================================================
-    % RESIDUAL MAP
-    % =====================================================================
+    % res map
     if opts.plot_residuals
     fh = figure('Color','w','Position',[200 200 600 450],'Visible',opts.visible);
 
@@ -541,7 +509,7 @@ end
 end
 
 
-%% ================== SMILE PLOT HELPERS ==================
+%% Aux Functions
 function plot_smile(K, C_mkt, C_fit, F, T, lo_frac, hi_frac)
     otm = K >= lo_frac*F & K <= hi_frac*F;
     Kp = K(otm); Cm = C_mkt(otm); Cf = C_fit(otm);
@@ -590,7 +558,7 @@ function print_err(label, fitted, target)
 end
 
 
-%% ================== CORE HELPERS ==================
+%% Aux Helpers
 
 function val = stable_wsum(g, log_w)
 % Identical to Sinkhorn's stable_weighted_sum. NO division by Z.
