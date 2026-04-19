@@ -31,37 +31,37 @@ function out = guyon_phi_functions(prior, theta)
     S1 = reshape(s1, [nS1, 1, 1]);
     V  = reshape(v,  [1, nV,  1]);
 
-    % ── theta tensor (fully vectorized) ──────────────────────────────────
+    % theta tensor (fully vectorized) 
     theta_tensor = build_theta_tensor(theta, S1, V, s2, Lratio, F12);
     theta_tensor = min(max(theta_tensor, -700), 700);
 
     exp_theta    = exp(theta_tensor);
     weighted_mass = mu_bar .* exp_theta;   % [nS1 x nV x nZ]
 
-    % ── scalar Phi functions ──────────────────────────────────────────────
+    % scalar Phi functions 
     Phi_c   = theta.c - log(max(sum(weighted_mass, 'all'), eps));
     Phi_dS0 = sum(weighted_mass .* S1, 'all');
     Phi_dV0 = sum(weighted_mass .* V,  'all');
 
-    % ── marginals for call-price Phis ────────────────────────────────────
+    % marginals for call-price Phis
     W_s1 = reshape(sum(weighted_mass, [2, 3]), [], 1);   % [nS1 x 1]
     W_v  = reshape(sum(weighted_mass, [1, 3]), [], 1);   % [nV  x 1]
 
-    % ── Phi1 (SPX T1 calls) ──────────────────────────────────────────────
+    % Phi1 (SPX T1 calls)
     if ~isempty(theta.K1)
         Phi1_vals = max(s1(:) - theta.K1(:)', 0)' * W_s1;  % [nK1 x 1]
     else
         Phi1_vals = [];
     end
 
-    % ── PhiV (VIX calls) ─────────────────────────────────────────────────
+    % PhiV (VIX calls)
     if ~isempty(theta.KV)
         PhiV_vals = max(v(:) - theta.KV(:)', 0)' * W_v;    % [nKV x 1]
     else
         PhiV_vals = [];
     end
 
-    % ── Phi2 (SPX T2 calls) ──────────────────────────────────────────────
+    % Phi2 (SPX T2 calls)
     if ~isempty(theta.K2)
         wm_flat = weighted_mass(:);
         s2_flat = s2(:);
@@ -70,10 +70,10 @@ function out = guyon_phi_functions(prior, theta)
         Phi2_vals = [];
     end
 
-    % ── PhiDeltaS / PhiDeltaL ────────────────────────────────────────────
+    % PhiDeltaS / PhiDeltaL
     [PhiDeltaS, PhiDeltaL] = phi_delta_pointwise(prior, theta, Lratio, s2, mu_bar, F12, S1, V);
 
-    % ── Assemble output ──────────────────────────────────────────────────
+    % Assemble output
     out = struct();
     out.theta_tensor  = theta_tensor;
     out.exp_theta     = exp_theta;
@@ -96,9 +96,8 @@ function out = guyon_phi_functions(prior, theta)
     out.PhiDeltaL = PhiDeltaL;
 end
 
-% =========================================================================
-% LOCAL SUBFUNCTIONS
-% =========================================================================
+
+% Helpers
 
 function theta = fill_theta_defaults(theta, nS1, nV)
     if ~isfield(theta,'c')      || isempty(theta.c),      theta.c      = 0; end
@@ -123,10 +122,8 @@ function theta = fill_theta_defaults(theta, nS1, nV)
     if ~isequal(size(theta.DeltaL), [nS1,nV]), error('theta.DeltaL must be [nS1 x nV].'); end
 end
 
-% -------------------------------------------------------------------------
 
 function theta_tensor = build_theta_tensor(theta, S1, V, s2, Lratio, F12)
-% Fully vectorized — no loops, no repmat
 
     theta_tensor = theta.c + theta.dS0 .* S1 + theta.dV0 .* V;
 
@@ -158,10 +155,9 @@ function theta_tensor = build_theta_tensor(theta, S1, V, s2, Lratio, F12)
     theta_tensor = theta_tensor + theta.DeltaL .* (Lratio - V.^2);
 end
 
-% -------------------------------------------------------------------------
+
 
 function [PhiDeltaS, PhiDeltaL] = phi_delta_pointwise(prior, theta, Lratio, s2, mu_bar, F12, S1, V)
-% Fully vectorized — no (j,l) loops
 
     % Conditional theta: only z-varying terms (given s1,v)
     [nS1, nV, nZ] = size(s2);

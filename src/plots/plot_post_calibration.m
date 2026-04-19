@@ -168,10 +168,12 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
             wn = wn / sum(wn);
             s2_jl = squeeze(s2(j,l,:));
             L_jl  = squeeze(L_val(j,l,:));
-            mart_cond(j,l) = sum((s2_jl - F12*G.s1(j)) .* wn) / (F12*G.s1(j));
-            if G.v(l) > 1e-8
-                disp_cond(j,l) = sum((L_jl - G.v(l)^2) .* wn) / G.v(l)^2;
-            end
+            mart_plot = mart_cond;
+            disp_plot = disp_cond;
+            
+            mass_cut_jl = max(w_jl(:)) * 1e-8;
+            mart_plot(w_jl < mass_cut_jl) = NaN;
+            disp_plot(w_jl < mass_cut_jl) = NaN;
         end
     end
 
@@ -187,13 +189,17 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
 
     % local vix
     p_s1_marginal = sum(w_jl, 2);
-    VIXloc_sq = zeros(nT, 1);
+    VIXloc_sq = NaN(nT, 1);
+    
+    mass_cut_s1 = max(p_s1_marginal) * 1e-6;   % tune between 1e-6 and 1e-5
+    
     for j = 1:nT
-        if p_s1_marginal(j) > 1e-30
+        if p_s1_marginal(j) > mass_cut_s1
             wn = w_jl(j,:)' / p_s1_marginal(j);
-            VIXloc_sq(j) = sum(G.v.^2 .* wn);
+            VIXloc_sq(j) = sum((G.v.^2) .* wn);
         end
     end
+    
     VIXloc = sqrt(VIXloc_sq) * 100;
     results.p_s1_v = w_jl;
     results.VIXloc = VIXloc;
@@ -290,12 +296,14 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
 
         subplot(2,3,4);
         surf(G.s1, G.v*100, mart_plot', 'EdgeColor','none');
+        caxis([-1e-6 1e-6]);   % tune if needed
         xlabel('S_1'); ylabel('V');
         title(sprintf('Price of (S_2-S_1)/S_1 given (S_1,V)'));
         colorbar; view([-30 25]);
 
         subplot(2,3,5);
         surf(G.s1, G.v*100, disp_plot', 'EdgeColor','none');
+        caxis([-1e-4 1e-4]);   % tune if needed
         xlabel('S_1'); ylabel('V');
         title(sprintf('Price of (L(S_2/S_1)-V^2)/V^2 given (S_1,V)'));
         colorbar; view([-30 25]);
@@ -329,7 +337,8 @@ function results = plot_post_calibration(theta_params, sink_info, G, market, opt
 
         % Local VIX
         subplot(2,3,2);
-        plot(G.s1, VIXloc, '-k', 'LineWidth', 2);
+        good_loc = isfinite(VIXloc);
+        plot(G.s1(good_loc), VIXloc(good_loc), '-k', 'LineWidth', 2);
         xlabel('S_1'); ylabel('VIX_{loc} (%)');
         title('Local VIX');
         grid on;

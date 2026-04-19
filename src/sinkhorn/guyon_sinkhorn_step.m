@@ -35,13 +35,12 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
     V  = reshape(v_vec,  [1,nV,1]);
     payoff1_mat = max(s1_vec - targets.K1(:)', 0);      % [nS1 x nK1]
     payoffV_mat = max(v_vec  - targets.KV(:)', 0);      % [nV  x nKV]
-
-    % ── Compute initial log weighted mass from theta_new ──────────────────
+─
     log_wm = compute_log_weighted_mass(prior, theta_new);
 
-    % =========================================================
+    
     % (30) Explicit update for c
-    % =========================================================
+    
     log_mass = logsumexp_all(log_wm);
     theta_new.c = theta_new.c - log_mass;
     log_wm = log_wm - log_mass;
@@ -50,12 +49,12 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         fprintf('\n[Sinkhorn step] Updated c = %.12g\n', theta_new.c);
     end
 
-    % =========================================================
+    
     % (31) Solve for dS0: Phi_dS0 = F1
     % Phi_dS0(x) = sum_j [ exp(x*s1_j) * s1_j * B_dS0(j) ]
     % where B_dS0(j) = sum_{l,k}( wm_base(j,l,k) )
     % and   wm_base  = wm / exp(dS0_current * s1_j)
-    % =========================================================
+    
     payoffS1 = S1;
     base_dS0_log = log_wm - theta_new.dS0 .* payoffS1;
     f_dS0 = @(x) stable_tilted_payoff_sum(base_dS0_log, payoffS1, x) - targets.F1;
@@ -70,10 +69,10 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
             theta_new.dS0, f_dS0(theta_new.dS0));
     end
 
-    % =========================================================
+    
     % (32) Solve for dV0: Phi_dV0 = FV
     % Phi_dV0(x) = sum_l [ exp(x*v_l) * v_l * B_dV0(l) ]
-    % =========================================================
+    
     payoffV = V;
     base_dV0_log = log_wm - theta_new.dV0 .* payoffV;
     f_dV0 = @(x) stable_tilted_payoff_sum(base_dV0_log, payoffV, x) - targets.FV;
@@ -87,11 +86,11 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
             theta_new.dV0, f_dV0(theta_new.dV0));
     end
 
-    % =========================================================
+    
     % (33) Sequential updates for a1(i)
-    % payoff1_i(j) = max(s1_j - K1_i, 0)  — only j-dependent
+    % payoff1_i(j) = max(s1_j - K1_i, 0)
     % Phi1(K_i, x) = sum_j [ p_i(j) * exp(x*p_i(j)) * B_a1i(j) ]
-    % =========================================================
+    
     nK1 = numel(targets.K1);
     root_status.a1 = cell(nK1,1);
 
@@ -115,10 +114,10 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
-    % =========================================================
+    
     % (34) Sequential updates for aV(i)
     % payoffV_i(l) = max(v_l - KV_i, 0) — only l-dependent
-    % =========================================================
+    
     nKV = numel(targets.KV);
     root_status.aV = cell(nKV,1);
 
@@ -140,9 +139,9 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
-    % =========================================================
+    
     % (35) Sequential updates for a2(i)
-    % =========================================================
+    
     nK2 = numel(targets.K2);
     root_status.a2 = cell(nK2,1);
     
@@ -178,10 +177,9 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
                 i, nK2, f_ai(theta_new.a2(i)));
         end
     end
-    % =========================================================
+    
     % (36)-(37) Pointwise solve for DeltaS(j,l), DeltaL(j,l)
-    % Uses wm directly — no change needed here
-    % =========================================================
+    
     delta_solver_status.flag    = zeros(nS1,nV);
     delta_solver_status.resnorm = zeros(nS1,nV);
 
@@ -206,7 +204,7 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
-    % ── Final diagnostics via full phi call ──────────────────────────────
+    % Final Diagnostics
     phi_after = guyon_phi_functions(prior, theta_new);
 
     residuals        = struct();
@@ -243,9 +241,9 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
     end
 end
 
-% =========================================================================
+
 % LOCAL HELPERS
-% =========================================================================
+
 
 function wm = compute_weighted_mass(prior, theta)
 % Full weighted_mass rebuild — only used at the start of each outer step
@@ -292,9 +290,9 @@ function F = phi_delta_system_fast(x, j, l, theta, s2, Lratio, mu_bar, F12, S1, 
           sum(cond_w .* (L_jl  - v2)      .* cond_exp) ];
 end
 
-% =========================================================================
+
 % SCALAR ROOT SOLVER WITH AUTO-BRACKETING
-% =========================================================================
+
 
 function [xstar, info] = solve_scalar_root_bracketed(fun, x0, opts)
     info = struct('method','','bracket',[NaN NaN],'flag',0,'fval',NaN);
@@ -461,9 +459,9 @@ function [xstar, info] = solve_scalar_root_monotone(fun, x0, payoff_scale, opts)
     info.fval    = fun(xstar);
 end
 
-% =========================================================================
+
 % 2D SOLVER FOR DELTAS
-% =========================================================================
+
 
 function [xsol, info] = solve_2d_system(fun, x0, opts)
     info = struct('method','','flag',0,'resnorm',NaN);
@@ -536,7 +534,6 @@ function [xsol, info] = solve_2d_system(fun, x0, opts)
     info.resnorm = norm(fun(x));
 end
 
-% -------------------------------------------------------------------------
 
 function J = fd_jacobian(fun, x)
     fx = fun(x);

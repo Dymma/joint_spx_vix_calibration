@@ -136,13 +136,12 @@ optsVIX.savePlotsTo = fullfile('figures', 'vix_smile.png');
                                    Fvix, DF_vix, T_vix, optsVIX);
 
 %% Joint (Prior construction)
-% EDITED HERE: prior construction aligned with the Guyon methodology summary.
 
 optsPrior = struct();
-optsPrior.alpha   = 1e-4;
-optsPrior.nS1     = 65;
-optsPrior.nV      = 65;
-optsPrior.nZ      = 31;
+optsPrior.alpha   = 1e-3;
+optsPrior.nS1     = 45;
+optsPrior.nV      = 45;
+optsPrior.nZ      = 25;
 optsPrior.verbose = true;
 
 prior = build_guyon_prior_from_marginals( ...
@@ -151,7 +150,6 @@ prior = build_guyon_prior_from_marginals( ...
     F_1, F_2, T_1, T_2, optsPrior);   
 
 %%  Define base targets
-% EDITED HERE: target handling keeps valid quotes and only trims by grid support.
 targets = struct();
 targets.F1 = F_1;
 targets.FV = (Fvix / 100);
@@ -162,13 +160,11 @@ targets.CV = (Vmarket_vix(:) ./ DF_vix) / 100;
 targets.K2 = Kmkt_2(:);
 targets.C2 = mixed_to_undisc_calls(Kmkt_2, Vmarket_2, OptType_2, F_2, DF_2);
 
-% Remove invalid quotes early; keep the admissible tail and only let the
-% paper-style grid truncation control the effective support.
 keepV = isfinite(targets.KV) & isfinite(targets.CV) & targets.CV > 0;
 targets.KV = targets.KV(keepV);
 targets.CV = targets.CV(keepV);
 
-%% 2. Filter targets based on Grid Bounds
+%% Filter targets based on Grid Bounds
 fprintf('\n--- Grid Bounds Check ---\n');
 v_max = prior.meta.v_hi; 
 fprintf('Max V grid value (v_hi): %.4f | Max VIX target: %.4f\n', v_max, max(targets.KV));
@@ -197,7 +193,7 @@ if any(~keep2_bounds)
     targets.C2 = targets.C2(keep2_bounds);
 end
 
-%% 3. Build theta0 USING the filtered targets
+%% Build theta0 USING the filtered targets
 theta0 = struct();
 theta0.c      = 0;
 theta0.dS0    = 0;
@@ -212,7 +208,6 @@ theta0.DeltaS = zeros(numel(prior.s1_grid), numel(prior.v_grid));
 theta0.DeltaL = zeros(numel(prior.s1_grid), numel(prior.v_grid));
 
 %% 4. Sinkhorn driver
-% EDITED HERE: outer Sinkhorn driver uses the updated joint methodology implementation.
 optsRun = struct();
 optsRun.max_iter = 300;
 optsRun.verbose = true;
@@ -227,11 +222,17 @@ optsRun.tol_DL = 1e-6;
 optsRun.step_opts = struct();
 optsRun.step_opts.verbose = true;
 optsRun.step_opts.delta_damping = 1;
+optsRun.step_opts.fzero_tol = 1e-12;
+optsRun.step_opts.root_max_expand = 40;
+optsRun.step_opts.root_init_step = 1;
+optsRun.step_opts.lm_use_lsqnonlin = true;
+optsRun.step_opts.lm_tol = 1e-12;
+optsRun.step_opts.lm_maxit = 250;
 
 [theta_star, run_info] = run_guyon_joint_calibration(prior, theta0, targets, optsRun);
 
 
-%% Diagnostics dashboard (IN NORMALIZED SPACE)
+%% Diagnostics dashboard
 spx1Diag = struct();
 spx1Diag.label         = 'SPX T1 (Normalized)';
 spx1Diag.Kmkt          = Kmkt_1(:);

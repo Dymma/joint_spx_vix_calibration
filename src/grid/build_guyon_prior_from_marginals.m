@@ -3,7 +3,7 @@ function prior = build_guyon_prior_from_marginals( ...
     xgrid_v, q_v, ...            % from VIX calibration, in decimal VIX units
     F1, F2, T1, T2, opts)
 
-%based on build_guyon_prior_from_marginals.m; fixed by jpn
+%based on build_guyon_prior_from_marginals.m;
 
 
 % BUILD_GUYON_PRIOR_FROM_MARGINALS
@@ -76,7 +76,7 @@ function prior = build_guyon_prior_from_marginals( ...
         error('Need T2 > T1 so delta = T2 - T1 > 0.');
     end
 
-    %%%%%%jpn
+    
     if min(xgrid_s1) < 0.0
         error('xgrid_s1 has negative values.');
     end
@@ -92,35 +92,19 @@ function prior = build_guyon_prior_from_marginals( ...
     if min(q_v) < 0.0
         error('q_v has negative values.');
     end
-    %%%%%%jpn
+    
 
 
     delta = T2 - T1;
     F12   = F2 / F1;
 
-    %%%%%%jpn
-    % normalization of input densities
-    % q_s1 = max(q_s1, 0);
-    % q_vix = max(q_vix, 0);
-    %%%%%%jpn
-
     area_s1 = trapz(xgrid_s1, q_s1);
     area_v = trapz(xgrid_v, q_v);
 
-    %%%%%%jpn
-    % if area_s1 <= 0 || area_vix <= 0
-    %     error('Input densities must integrate to a positive value.');
-    % end
 
     if area_s1 < 0.99 || area_s1 > 1.01 || area_v < 0.99 || area_v > 1.01  
         error('Input densities must integrate to 1.0.');
     end
-    %%%%%%jpn
-
-    %%%%%%jpn
-    % q_s1 = q_s1 / area_s1;
-    % q_vix = q_vix / area_vix;
-    %%%%%%jpn
 
     % The methodology uses the V-state directly in the lognormal bridge
     % for S2 and in the dispersion constraint V^2. The pipeline therefore
@@ -165,9 +149,6 @@ function prior = build_guyon_prior_from_marginals( ...
     mu1_at_grid = interp1(xgrid_s1, q_s1, s1_grid, 'pchip', 0);
     muV_at_grid = interp1(v_raw_unique, q_v_raw_unique, v_grid, 'pchip', 0);
 
-    %%%%%%jpn
-    % mu1_at_grid = max(mu1_at_grid, 0);
-    % muV_at_grid = max(muV_at_grid, 0);
 
     if min(mu1_at_grid) < 0.0
         error('mu1_at_grid has negative values.');
@@ -176,7 +157,7 @@ function prior = build_guyon_prior_from_marginals( ...
     if min(muV_at_grid) < 0.0
         error('muV_at_grid has negative values.');
     end
-    %%%%%%jpn
+    
 
     % 4) Gauss-Hermite nodes/weights for the Z integral
     %    The note writes:

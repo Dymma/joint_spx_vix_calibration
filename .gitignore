@@ -1,3 +1,9 @@
+dissertation
+calibration
+*.DS_Store
+*.asv
+*.csv
+.gitignore
 data
 papers
 documentation
