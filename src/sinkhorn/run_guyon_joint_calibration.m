@@ -18,6 +18,7 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
 %   .max_iter = 100
 %   .verbose = true
 %   .store_history = true
+%   .tol_mass = 1e-6
 %   .tol_F1 = 1e-6
 %   .tol_FV = 1e-6
 %   .tol_C1 = 1e-6
@@ -40,6 +41,7 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
     if ~isfield(opts,'verbose'),        opts.verbose = true; end
     if ~isfield(opts,'store_history'),  opts.store_history = true; end
 
+    if ~isfield(opts,'tol_mass'),       opts.tol_mass = 1e-6; end
     if ~isfield(opts,'tol_F1'),         opts.tol_F1 = 1e-6; end
     if ~isfield(opts,'tol_FV'),         opts.tol_FV = 1e-6; end
     if ~isfield(opts,'tol_C1'),         opts.tol_C1 = 1e-6; end
@@ -94,6 +96,7 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
 
         if opts.verbose
             fprintf('\n[Outer iter %d]\n', it);
+            fprintf('  |mass residual|    = %.3e\n', metrics.abs_mass);
             fprintf('  |F1 residual|      = %.3e\n', metrics.abs_F1);
             fprintf('  |FV residual|      = %.3e\n', metrics.abs_FV);
             fprintf('  max |C1 residual|  = %.3e\n', metrics.max_abs_C1);
@@ -102,10 +105,15 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
             fprintf('  max |PhiDeltaS|    = %.3e\n', metrics.max_abs_DS);
             fprintf('  max |PhiDeltaL|    = %.3e\n', metrics.max_abs_DL);
             fprintf('  theta step inf-norm= %.3e\n', metrics.theta_step_inf);
+            fprintf('    step blocks: c=%.2e dS0=%.2e dV0=%.2e a1=%.2e aV=%.2e a2=%.2e DS=%.2e DL=%.2e\n', ...
+                metrics.step_c, metrics.step_dS0, metrics.step_dV0, ...
+                metrics.step_a1, metrics.step_aV, metrics.step_a2, ...
+                metrics.step_DeltaS, metrics.step_DeltaL);
         end
 
         % Primary stopping rule: all constraint residuals small
         constraints_ok = ...
+            metrics.abs_mass    <= opts.tol_mass && ...
             metrics.abs_F1      <= opts.tol_F1 && ...
             metrics.abs_FV      <= opts.tol_FV && ...
             metrics.max_abs_C1  <= opts.tol_C1 && ...
@@ -175,6 +183,7 @@ function history = initialize_history(max_iter)
     history = struct();
     history.iter          = nanvec;
     history.abs_F1        = nanvec;
+    history.abs_mass      = nanvec;
     history.abs_FV        = nanvec;
     history.max_abs_C1    = nanvec;
     history.max_abs_CV    = nanvec;
@@ -182,6 +191,14 @@ function history = initialize_history(max_iter)
     history.max_abs_DS    = nanvec;
     history.max_abs_DL    = nanvec;
     history.theta_step_inf = nanvec;
+    history.step_c        = nanvec;
+    history.step_dS0      = nanvec;
+    history.step_dV0      = nanvec;
+    history.step_a1       = nanvec;
+    history.step_aV       = nanvec;
+    history.step_a2       = nanvec;
+    history.step_DeltaS   = nanvec;
+    history.step_DeltaL   = nanvec;
 
     history.c_norm        = nanvec;
     history.dS0_norm      = nanvec;
@@ -197,6 +214,7 @@ end
 
 function history = store_history_row(history, it, metrics, theta, step_info)
     history.iter(it)           = it;
+    history.abs_mass(it)       = metrics.abs_mass;
     history.abs_F1(it)         = metrics.abs_F1;
     history.abs_FV(it)         = metrics.abs_FV;
     history.max_abs_C1(it)     = metrics.max_abs_C1;
@@ -205,6 +223,14 @@ function history = store_history_row(history, it, metrics, theta, step_info)
     history.max_abs_DS(it)     = metrics.max_abs_DS;
     history.max_abs_DL(it)     = metrics.max_abs_DL;
     history.theta_step_inf(it) = metrics.theta_step_inf;
+    history.step_c(it)         = metrics.step_c;
+    history.step_dS0(it)       = metrics.step_dS0;
+    history.step_dV0(it)       = metrics.step_dV0;
+    history.step_a1(it)        = metrics.step_a1;
+    history.step_aV(it)        = metrics.step_aV;
+    history.step_a2(it)        = metrics.step_a2;
+    history.step_DeltaS(it)    = metrics.step_DeltaS;
+    history.step_DeltaL(it)    = metrics.step_DeltaL;
 
     history.c_norm(it)         = abs(theta.c);
     history.dS0_norm(it)       = abs(theta.dS0);
@@ -232,6 +258,7 @@ function metrics = compute_metrics(step_info, theta_prev, theta_new)
     r = step_info.residuals;
 
     metrics = struct();
+    metrics.abs_mass = safe_abs_scalar(r.mass);
     metrics.abs_F1 = safe_abs_scalar(r.F1);
     metrics.abs_FV = safe_abs_scalar(r.FV);
     metrics.max_abs_C1 = safe_max_abs(r.C1);
@@ -240,10 +267,19 @@ function metrics = compute_metrics(step_info, theta_prev, theta_new)
     metrics.max_abs_DS = safe_max_abs(r.DS);
     metrics.max_abs_DL = safe_max_abs(r.DL);
 
-    metrics.theta_step_inf = theta_difference_inf_norm(theta_prev, theta_new);
+    [metrics.theta_step_inf, step_parts] = theta_difference_inf_norm(theta_prev, theta_new);
+    metrics.step_c      = step_parts.c;
+    metrics.step_dS0    = step_parts.dS0;
+    metrics.step_dV0    = step_parts.dV0;
+    metrics.step_a1     = step_parts.a1;
+    metrics.step_aV     = step_parts.aV;
+    metrics.step_a2     = step_parts.a2;
+    metrics.step_DeltaS = step_parts.DeltaS;
+    metrics.step_DeltaL = step_parts.DeltaL;
 
     metrics.all_residuals_finite = all(isfinite([
         metrics.abs_F1
+        metrics.abs_mass
         metrics.abs_FV
         metrics.max_abs_C1
         metrics.max_abs_CV
@@ -254,14 +290,17 @@ function metrics = compute_metrics(step_info, theta_prev, theta_new)
     ]));
 end
 
-function val = theta_difference_inf_norm(thetaA, thetaB)
+function [val, parts] = theta_difference_inf_norm(thetaA, thetaB)
     pieces = [];
+    parts = struct('c', NaN, 'dS0', NaN, 'dV0', NaN, ...
+        'a1', NaN, 'aV', NaN, 'a2', NaN, 'DeltaS', NaN, 'DeltaL', NaN);
 
     scalar_fields = {'c','dS0','dV0'};
     for i = 1:numel(scalar_fields)
         f = scalar_fields{i};
         if isfield(thetaA,f) && isfield(thetaB,f)
-            pieces(end+1,1) = abs(thetaA.(f) - thetaB.(f)); %#ok<AGROW>
+            parts.(f) = abs(thetaA.(f) - thetaB.(f));
+            pieces(end+1,1) = parts.(f); %#ok<AGROW>
         end
     end
 
@@ -272,9 +311,11 @@ function val = theta_difference_inf_norm(thetaA, thetaB)
             a = thetaA.(f)(:);
             b = thetaB.(f)(:);
             if numel(a) == numel(b)
-                pieces(end+1,1) = max(abs(a - b)); %#ok<AGROW>
+                parts.(f) = max(abs(a - b));
+                pieces(end+1,1) = parts.(f); %#ok<AGROW>
             else
-                pieces(end+1,1) = Inf; %#ok<AGROW>
+                parts.(f) = Inf;
+                pieces(end+1,1) = parts.(f); %#ok<AGROW>
             end
         end
     end

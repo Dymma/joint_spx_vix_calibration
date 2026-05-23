@@ -3,9 +3,6 @@ function prior = build_guyon_prior_from_marginals( ...
     xgrid_v, q_v, ...            % from VIX calibration, in decimal VIX units
     F1, F2, T1, T2, opts)
 
-%based on build_guyon_prior_from_marginals.m;
-
-
 % BUILD_GUYON_PRIOR_FROM_MARGINALS
 %
 % Constructs the discrete prior measure mu_bar on the Guyon grid:
@@ -76,7 +73,7 @@ function prior = build_guyon_prior_from_marginals( ...
         error('Need T2 > T1 so delta = T2 - T1 > 0.');
     end
 
-    
+
     if min(xgrid_s1) < 0.0
         error('xgrid_s1 has negative values.');
     end
@@ -92,7 +89,7 @@ function prior = build_guyon_prior_from_marginals( ...
     if min(q_v) < 0.0
         error('q_v has negative values.');
     end
-    
+
 
 
     delta = T2 - T1;
@@ -102,7 +99,7 @@ function prior = build_guyon_prior_from_marginals( ...
     area_v = trapz(xgrid_v, q_v);
 
 
-    if area_s1 < 0.99 || area_s1 > 1.01 || area_v < 0.99 || area_v > 1.01  
+    if area_s1 < 0.99 || area_s1 > 1.01 || area_v < 0.99 || area_v > 1.01
         error('Input densities must integrate to 1.0.');
     end
 
@@ -121,11 +118,18 @@ function prior = build_guyon_prior_from_marginals( ...
 
     alpha = opts.alpha;
 
-    s1_lo = interp1(cdf_s1, xgrid_s1, alpha, 'linear', 'extrap');
-    s1_hi = interp1(cdf_s1, xgrid_s1, 1-alpha, 'linear', 'extrap');
+    s1_lo = inverse_cdf_quantile(cdf_s1, xgrid_s1, alpha);
+    s1_hi = inverse_cdf_quantile(cdf_s1, xgrid_s1, 1-alpha);
 
-    v_lo  = interp1(cdf_v,  v_raw_unique, alpha, 'linear', 'extrap');
-    v_hi  = interp1(cdf_v,  v_raw_unique, 1-alpha, 'linear', 'extrap');
+    v_lo  = inverse_cdf_quantile(cdf_v, v_raw_unique, alpha);
+    v_hi  = inverse_cdf_quantile(cdf_v, v_raw_unique, 1-alpha);
+
+    % Cap v_hi at 1.5 (150% VIX in decimal). The (1-alpha) quantile of the
+    % tilted VIX density can exceed 1.0 once the prior is pre-tilted to
+    % satisfy E[V^2] = E[L]. Above ~1.5 the lognormal bridge generates S2
+    % values orders of magnitude beyond physical SPX at extreme Hermite
+    % nodes, making a2*(s2-K)+ tilts numerically explosive.
+    v_hi = min(v_hi, 1.5);
 
     if ~(isfinite(s1_lo) && isfinite(s1_hi) && s1_hi > s1_lo)
         error('Bad S1 truncation interval.');
@@ -157,7 +161,7 @@ function prior = build_guyon_prior_from_marginals( ...
     if min(muV_at_grid) < 0.0
         error('muV_at_grid has negative values.');
     end
-    
+
 
     % 4) Gauss-Hermite nodes/weights for the Z integral
     %    The note writes:
@@ -182,10 +186,10 @@ function prior = build_guyon_prior_from_marginals( ...
     S1_j = reshape(s1_grid, [nS1, 1,  1]);
     V_l  = reshape(v_grid,  [1,   nV, 1]);
     Z_k  = reshape(z_nodes, [1,   1,  nZ]);
-    
+
     s2_grid = F12 .* S1_j .* exp(V_l .* sqrt(delta) .* Z_k ...
               - 0.5 .* V_l.^2 .* delta);
-    
+
     pref_jl = (mu1_at_grid .* ws_tilde) * (muV_at_grid .* wv_tilde)';
     wz_k    = reshape(z_weights .* exp(z_nodes.^2 / 2) / sqrt(2*pi), [1, 1, nZ]);
     base_weight = pref_jl .* wz_k;
@@ -220,7 +224,7 @@ function prior = build_guyon_prior_from_marginals( ...
     prior.joint_mass  = joint_mass;
     prior.s2_grid     = s2_grid;
     prior.L_grid     = L_grid;
-    prior.wz_k       = wz_k; 
+    prior.wz_k       = wz_k;
 
     prior.meta = struct();
     prior.meta.s1_lo = s1_lo;
@@ -247,6 +251,29 @@ function prior = build_guyon_prior_from_marginals( ...
 end
 
 % AUXILIARY FUNCTIONS
+
+function xq = inverse_cdf_quantile(cdf_vals, x_vals, p)
+%INVERSE_CDF_QUANTILE Robust inverse CDF for densities with flat regions.
+% cumtrapz can produce repeated CDF levels when the fitted density is zero
+% over part of the grid. MATLAB interp1 requires unique sample points, so
+% remove duplicate probability levels before inverting the CDF.
+    cdf_vals = cdf_vals(:);
+    x_vals = x_vals(:);
+
+    valid = isfinite(cdf_vals) & isfinite(x_vals);
+    cdf_vals = cdf_vals(valid);
+    x_vals = x_vals(valid);
+
+    [cdf_unique, ia] = unique(cdf_vals, 'stable');
+    x_unique = x_vals(ia);
+
+    if numel(cdf_unique) < 2
+        error('CDF inversion failed: fewer than two unique CDF levels.');
+    end
+
+    p = min(max(p, cdf_unique(1)), cdf_unique(end));
+    xq = interp1(cdf_unique, x_unique, p, 'linear', 'extrap');
+end
 
 function [x, w] = gauss_legendre_unit(n)
 % Nodes/weights on [-1,1] using Golub-Welsch

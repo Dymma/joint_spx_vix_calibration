@@ -9,14 +9,31 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
     if ~isfield(opts,'lm_tol'),            opts.lm_tol = 1e-10; end
     if ~isfield(opts,'lm_maxit'),          opts.lm_maxit = 100; end
     if ~isfield(opts,'delta_damping'),     opts.delta_damping = 1.0; end
+    if ~isfield(opts,'delta_backtrack_max'), opts.delta_backtrack_max = 12; end
+    if ~isfield(opts,'delta_step_cap'),    opts.delta_step_cap = 25; end
+    if ~isfield(opts,'final_c_normalization'), opts.final_c_normalization = false; end
+    if ~isfield(opts,'scalar_damping'),   opts.scalar_damping = 0.5; end
+    % Per-constraint damping - fall back to scalar_damping if not set.
+    % Linear-payoff constraints (dS0, dV0) can safely use full steps (1.0)
+    % since their Phi function is strictly monotone with no oscillatory coupling.
+    if ~isfield(opts,'dS0_damping'), opts.dS0_damping = opts.scalar_damping; end
+    if ~isfield(opts,'dV0_damping'), opts.dV0_damping = opts.scalar_damping; end
+    if ~isfield(opts,'a1_damping'),  opts.a1_damping  = opts.scalar_damping; end
+    if ~isfield(opts,'aV_damping'),  opts.aV_damping  = opts.scalar_damping; end
+    if ~isfield(opts,'a2_damping'),  opts.a2_damping  = opts.scalar_damping; end
+    if ~isfield(opts,'final_marginal_sweeps'), opts.final_marginal_sweeps = 0; end
 
     theta_new = theta_prev;
     targets.K1 = targets.K1(:); targets.C1 = targets.C1(:);
     targets.KV = targets.KV(:); targets.CV = targets.CV(:);
     targets.K2 = targets.K2(:); targets.C2 = targets.C2(:);
+    targets.Type1 = target_option_types(targets, 'Type1', numel(targets.K1));
+    targets.Type2 = target_option_types(targets, 'Type2', numel(targets.K2));
     theta_new.K1 = targets.K1;
     theta_new.KV = targets.KV;
     theta_new.K2 = targets.K2;
+    theta_new.Type1 = targets.Type1;
+    theta_new.Type2 = targets.Type2;
 
     root_status       = struct();
     delta_solver_status = struct();
@@ -33,14 +50,14 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
 
     S1 = reshape(s1_vec, [nS1,1,1]);
     V  = reshape(v_vec,  [1,nV,1]);
-    payoff1_mat = max(s1_vec - targets.K1(:)', 0);      % [nS1 x nK1]
+    payoff1_mat = option_payoff_matrix(s1_vec, targets.K1, targets.Type1);      % [nS1 x nK1]
     payoffV_mat = max(v_vec  - targets.KV(:)', 0);      % [nV  x nKV]
-─
+
     log_wm = compute_log_weighted_mass(prior, theta_new);
 
-    
+
     % (30) Explicit update for c
-    
+
     log_mass = logsumexp_all(log_wm);
     theta_new.c = theta_new.c - log_mass;
     log_wm = log_wm - log_mass;
@@ -49,17 +66,18 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         fprintf('\n[Sinkhorn step] Updated c = %.12g\n', theta_new.c);
     end
 
-    
+
     % (31) Solve for dS0: Phi_dS0 = F1
     % Phi_dS0(x) = sum_j [ exp(x*s1_j) * s1_j * B_dS0(j) ]
     % where B_dS0(j) = sum_{l,k}( wm_base(j,l,k) )
     % and   wm_base  = wm / exp(dS0_current * s1_j)
-    
+
     payoffS1 = S1;
     base_dS0_log = log_wm - theta_new.dS0 .* payoffS1;
     f_dS0 = @(x) stable_tilted_payoff_sum(base_dS0_log, payoffS1, x) - targets.F1;
-    [theta_new.dS0, rs_dS0] = solve_scalar_root_monotone(f_dS0, theta_new.dS0, max(s1_vec), opts);
+    [solved_dS0, rs_dS0] = solve_scalar_root_monotone(f_dS0, theta_new.dS0, max(s1_vec), opts);
     root_status.dS0 = rs_dS0;
+    theta_new.dS0 = theta_new.dS0 + opts.dS0_damping * (solved_dS0 - theta_new.dS0);
 
     % Update log_wm with new dS0
     log_wm = base_dS0_log + theta_new.dS0 .* payoffS1;
@@ -69,15 +87,16 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
             theta_new.dS0, f_dS0(theta_new.dS0));
     end
 
-    
+
     % (32) Solve for dV0: Phi_dV0 = FV
     % Phi_dV0(x) = sum_l [ exp(x*v_l) * v_l * B_dV0(l) ]
-    
+
     payoffV = V;
     base_dV0_log = log_wm - theta_new.dV0 .* payoffV;
     f_dV0 = @(x) stable_tilted_payoff_sum(base_dV0_log, payoffV, x) - targets.FV;
-    [theta_new.dV0, rs_dV0] = solve_scalar_root_monotone(f_dV0, theta_new.dV0, max(v_vec), opts);
+    [solved_dV0, rs_dV0] = solve_scalar_root_monotone(f_dV0, theta_new.dV0, max(v_vec), opts);
     root_status.dV0 = rs_dV0;
+    theta_new.dV0 = theta_new.dV0 + opts.dV0_damping * (solved_dV0 - theta_new.dV0);
 
     log_wm = base_dV0_log + theta_new.dV0 .* payoffV;
 
@@ -86,11 +105,11 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
             theta_new.dV0, f_dV0(theta_new.dV0));
     end
 
-    
+
     % (33) Sequential updates for a1(i)
-    % payoff1_i(j) = max(s1_j - K1_i, 0)
+    % payoff1_i(j) is the selected SPX T1 call/put payoff.
     % Phi1(K_i, x) = sum_j [ p_i(j) * exp(x*p_i(j)) * B_a1i(j) ]
-    
+
     nK1 = numel(targets.K1);
     root_status.a1 = cell(nK1,1);
 
@@ -102,8 +121,9 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         pi3 = reshape(pi,[nS1,1,1]);
         base_a1i_log = log_wm - theta_new.a1(i) .* pi3;
         f_ai = @(x) stable_tilted_payoff_sum(base_a1i_log, pi3, x) - Ci;
-        [theta_new.a1(i), rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.a1(i), max(pi), opts);
+        [solved_a1i, rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.a1(i), max(pi), opts);
         root_status.a1{i} = rs_ai;
+        theta_new.a1(i) = theta_new.a1(i) + opts.a1_damping * (solved_a1i - theta_new.a1(i));
 
         % Update log_wm
         log_wm = base_a1i_log + theta_new.a1(i) .* pi3;
@@ -114,10 +134,10 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
-    
+
     % (34) Sequential updates for aV(i)
-    % payoffV_i(l) = max(v_l - KV_i, 0) — only l-dependent
-    
+    % payoffV_i(l) = max(v_l - KV_i, 0) - only l-dependent
+
     nKV = numel(targets.KV);
     root_status.aV = cell(nKV,1);
 
@@ -128,8 +148,9 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         pi3 = reshape(pi,[1,nV,1]);
         base_aVi_log = log_wm - theta_new.aV(i) .* pi3;
         f_ai = @(x) stable_tilted_payoff_sum(base_aVi_log, pi3, x) - Ci;
-        [theta_new.aV(i), rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.aV(i), max(pi), opts);
+        [solved_aVi, rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.aV(i), max(pi), opts);
         root_status.aV{i} = rs_ai;
+        theta_new.aV(i) = theta_new.aV(i) + opts.aV_damping * (solved_aVi - theta_new.aV(i));
 
         log_wm = base_aVi_log + theta_new.aV(i) .* pi3;
 
@@ -139,47 +160,49 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
-    
-    % (35) Sequential updates for a2(i)
-    
+
+    % (35) Sequential updates for a2(i), using selected SPX T2 call/put payoffs.
+
     nK2 = numel(targets.K2);
     root_status.a2 = cell(nK2,1);
-    
+
     for i = 1:nK2
         Ki = targets.K2(i);
         Ci = targets.C2(i);
-        p2 = max(s2 - Ki, 0);                           % [nS1 x nV x nZ]
-    
+        p2 = option_payoff_grid(s2, Ki, targets.Type2{i});                           % [nS1 x nV x nZ]
+
         % Guard: reset if previous solve left a NaN
         if ~isfinite(theta_new.a2(i))
             theta_new.a2(i) = 0;
         end
-    
-        % Factor out current a2(i) contribution — use multiply form to avoid Inf/Inf
-        base_a2i_log  = log_wm - theta_new.a2(i) .* p2;
+        a2i_prev = theta_new.a2(i);
+
+        % Factor out current a2(i) contribution - use multiply form to avoid Inf/Inf
+        base_a2i_log  = log_wm - a2i_prev .* p2;
 
         % Objective in log-space for numerical stability
         f_ai = @(x) stable_tilted_payoff_sum(base_a2i_log, p2, x) - Ci;
-    
-        [theta_new.a2(i), rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.a2(i), max(p2(:)), opts);
+
+        [solved_a2i, rs_ai] = solve_scalar_root_monotone(f_ai, a2i_prev, max(p2(:)), opts);
         root_status.a2{i} = rs_ai;
-    
-        % Guard: if solve failed, keep a2(i)=0 and leave wm unchanged
-        if ~isfinite(theta_new.a2(i))
-            theta_new.a2(i) = 0;
-            log_wm = base_a2i_log;
+
+        % Guard: if solve failed, keep a2(i) at prev value and leave wm unchanged
+        if ~isfinite(solved_a2i)
+            theta_new.a2(i) = a2i_prev;
+            log_wm = base_a2i_log + a2i_prev .* p2;
         else
+            theta_new.a2(i) = a2i_prev + opts.a2_damping * (solved_a2i - a2i_prev);
             log_wm = base_a2i_log + theta_new.a2(i) .* p2;
         end
-    
+
         if opts.verbose && (mod(i, max(1,ceil(nK2/10)))==0 || i==nK2)
             fprintf('[Sinkhorn step] a2 %d/%d updated | residual = %.3e\n', ...
                 i, nK2, f_ai(theta_new.a2(i)));
         end
     end
-    
+
     % (36)-(37) Pointwise solve for DeltaS(j,l), DeltaL(j,l)
-    
+
     delta_solver_status.flag    = zeros(nS1,nV);
     delta_solver_status.resnorm = zeros(nS1,nV);
 
@@ -190,7 +213,7 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
                 theta_new, s2, Lratio, mu_bar, F12, S1, V, prior);
 
             [xsol, ds] = solve_2d_system(fun2, x0, opts);
-            xupd = x0 + opts.delta_damping * (xsol - x0);
+            [xupd, ds] = accept_damped_delta_update(fun2, x0, xsol, ds, opts);
 
             theta_new.DeltaS(j,l) = xupd(1);
             theta_new.DeltaL(j,l) = xupd(2);
@@ -204,11 +227,36 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
         end
     end
 
+    % The Delta solve is conditional in S2|S1,V and does not depend on the
+    % S1/V-only scalar coordinates. Re-closing the S1/V scalar block here is
+    % therefore still a Sinkhorn coordinate projection, not a new constraint.
+    for sweep = 1:max(0, round(opts.final_marginal_sweeps))
+        [theta_new, rs_final] = run_s1_v_marginal_scalar_sweep(prior, theta_new, targets, opts);
+        root_status.final_marginal{sweep,1} = rs_final;
+        if opts.verbose
+            fprintf('[Sinkhorn step] Final S1/V marginal scalar sweep %d/%d done\n', ...
+                sweep, round(opts.final_marginal_sweeps));
+        end
+    end
+
+    % Optional reporting normalization. The paper's Sinkhorn cycle updates c
+    % at equation (30), i.e. at the start of the next coordinate cycle.
+    if opts.final_c_normalization
+        log_wm_end = compute_log_weighted_mass(prior, theta_new);
+        log_mass_end = logsumexp_all(log_wm_end);
+        if isfinite(log_mass_end)
+            theta_new.c = theta_new.c - log_mass_end;
+            if opts.verbose
+                fprintf('[Sinkhorn step] Final c normalization | log mass before = %.12g\n', log_mass_end);
+            end
+        end
+    end
+
     % Final Diagnostics
     phi_after = guyon_phi_functions(prior, theta_new);
 
     residuals        = struct();
-    residuals.mass   = exp(theta_new.c - phi_after.Phi_c) - 1;
+    residuals.mass   = sum(phi_after.weighted_mass(:)) - 1;
     residuals.F1     = phi_after.Phi_dS0 - targets.F1;
     residuals.FV     = phi_after.Phi_dV0 - targets.FV;
     residuals.C1     = phi_after.Phi1_vals - targets.C1;
@@ -225,6 +273,7 @@ function [theta_new, step_info] = guyon_sinkhorn_step(prior, theta_prev, targets
 
     if opts.verbose
         fprintf('\n[Sinkhorn step] End-of-step residuals:\n');
+        fprintf('  mass residual         = %.3e\n', residuals.mass);
         fprintf('  F1 residual           = %.3e\n', residuals.F1);
         fprintf('  FV residual           = %.3e\n', residuals.FV);
         if ~isempty(residuals.C1)
@@ -244,16 +293,140 @@ end
 
 % LOCAL HELPERS
 
+function [theta_new, root_status] = run_s1_v_marginal_scalar_sweep(prior, theta_new, targets, opts)
+    root_status = struct();
+
+    s1_vec = prior.s1_grid(:);
+    v_vec  = prior.v_grid(:);
+    nS1 = numel(s1_vec);
+    nV  = numel(v_vec);
+
+    S1 = reshape(s1_vec, [nS1,1,1]);
+    V  = reshape(v_vec,  [1,nV,1]);
+
+    targets.K1 = targets.K1(:);
+    targets.C1 = targets.C1(:);
+    targets.KV = targets.KV(:);
+    targets.CV = targets.CV(:);
+    targets.Type1 = target_option_types(targets, 'Type1', numel(targets.K1));
+
+    log_wm = compute_log_weighted_mass(prior, theta_new);
+    log_mass = logsumexp_all(log_wm);
+    theta_new.c = theta_new.c - log_mass;
+    log_wm = log_wm - log_mass;
+
+    payoffS1 = S1;
+    base_dS0_log = log_wm - theta_new.dS0 .* payoffS1;
+    f_dS0 = @(x) stable_tilted_payoff_sum(base_dS0_log, payoffS1, x) - targets.F1;
+    [solved_dS0, rs_dS0] = solve_scalar_root_monotone(f_dS0, theta_new.dS0, max(s1_vec), opts);
+    root_status.dS0 = rs_dS0;
+    theta_new.dS0 = theta_new.dS0 + opts.dS0_damping * (solved_dS0 - theta_new.dS0);
+    log_wm = base_dS0_log + theta_new.dS0 .* payoffS1;
+
+    payoff1_mat = option_payoff_matrix(s1_vec, targets.K1, targets.Type1);
+    root_status.a1 = cell(numel(targets.K1), 1);
+    for i = 1:numel(targets.K1)
+        pi = payoff1_mat(:, i);
+        pi3 = reshape(pi, [nS1,1,1]);
+        base_a1i_log = log_wm - theta_new.a1(i) .* pi3;
+        f_ai = @(x) stable_tilted_payoff_sum(base_a1i_log, pi3, x) - targets.C1(i);
+        [solved_a1i, rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.a1(i), max(pi), opts);
+        root_status.a1{i} = rs_ai;
+        theta_new.a1(i) = theta_new.a1(i) + opts.a1_damping * (solved_a1i - theta_new.a1(i));
+        log_wm = base_a1i_log + theta_new.a1(i) .* pi3;
+    end
+
+    % Close the S1 block on the forward constraint. The option coordinates
+    % above share the same marginal and can move the forward slightly.
+    base_dS0_log = log_wm - theta_new.dS0 .* payoffS1;
+    f_dS0 = @(x) stable_tilted_payoff_sum(base_dS0_log, payoffS1, x) - targets.F1;
+    [solved_dS0, rs_dS0_close] = solve_scalar_root_monotone(f_dS0, theta_new.dS0, max(s1_vec), opts);
+    root_status.dS0_close = rs_dS0_close;
+    theta_new.dS0 = theta_new.dS0 + opts.dS0_damping * (solved_dS0 - theta_new.dS0);
+    log_wm = base_dS0_log + theta_new.dS0 .* payoffS1;
+
+    payoffV = V;
+    base_dV0_log = log_wm - theta_new.dV0 .* payoffV;
+    f_dV0 = @(x) stable_tilted_payoff_sum(base_dV0_log, payoffV, x) - targets.FV;
+    [solved_dV0, rs_dV0] = solve_scalar_root_monotone(f_dV0, theta_new.dV0, max(v_vec), opts);
+    root_status.dV0 = rs_dV0;
+    theta_new.dV0 = theta_new.dV0 + opts.dV0_damping * (solved_dV0 - theta_new.dV0);
+    log_wm = base_dV0_log + theta_new.dV0 .* payoffV;
+
+    payoffV_mat = max(v_vec - targets.KV(:)', 0);
+    root_status.aV = cell(numel(targets.KV), 1);
+    for i = 1:numel(targets.KV)
+        pi = payoffV_mat(:, i);
+        pi3 = reshape(pi, [1,nV,1]);
+        base_aVi_log = log_wm - theta_new.aV(i) .* pi3;
+        f_ai = @(x) stable_tilted_payoff_sum(base_aVi_log, pi3, x) - targets.CV(i);
+        [solved_aVi, rs_ai] = solve_scalar_root_monotone(f_ai, theta_new.aV(i), max(pi), opts);
+        root_status.aV{i} = rs_ai;
+        theta_new.aV(i) = theta_new.aV(i) + opts.aV_damping * (solved_aVi - theta_new.aV(i));
+        log_wm = base_aVi_log + theta_new.aV(i) .* pi3;
+    end
+
+    % Close the VIX block on the future constraint for the same reason.
+    base_dV0_log = log_wm - theta_new.dV0 .* payoffV;
+    f_dV0 = @(x) stable_tilted_payoff_sum(base_dV0_log, payoffV, x) - targets.FV;
+    [solved_dV0, rs_dV0_close] = solve_scalar_root_monotone(f_dV0, theta_new.dV0, max(v_vec), opts);
+    root_status.dV0_close = rs_dV0_close;
+    theta_new.dV0 = theta_new.dV0 + opts.dV0_damping * (solved_dV0 - theta_new.dV0);
+end
+
 
 function wm = compute_weighted_mass(prior, theta)
-% Full weighted_mass rebuild — only used at the start of each outer step
+% Full weighted_mass rebuild - only used at the start of each outer step
     phi = guyon_phi_functions(prior, theta);
     wm  = phi.weighted_mass;
 end
 
 function log_wm = compute_log_weighted_mass(prior, theta)
-    phi = guyon_phi_functions(prior, theta);
-    log_wm = log(max(prior.joint_mass, realmin('double'))) + phi.theta_tensor;
+    % Build the log weights without clipping theta. The scalar coordinate
+    % updates factor out the current coordinate from this tensor; doing that
+    % after clipping would change the Sinkhorn equations being solved.
+    s1     = prior.s1_grid(:);
+    v      = prior.v_grid(:);
+    s2     = prior.s2_grid;
+    Lratio = prior.L_grid;
+    F12    = prior.F12;
+
+    nS1 = numel(s1);
+    nV  = numel(v);
+
+    S1 = reshape(s1, [nS1, 1, 1]);
+    V  = reshape(v,  [1, nV, 1]);
+
+    theta_tensor = theta.c + theta.dS0 .* S1 + theta.dV0 .* V;
+
+    if isfield(theta, 'K1') && ~isempty(theta.K1)
+        type1 = target_option_types(theta, 'Type1', numel(theta.K1));
+        payoff1 = option_payoff_matrix(s1, theta.K1(:), type1) * theta.a1(:);
+        theta_tensor = theta_tensor + reshape(payoff1, [nS1, 1, 1]);
+    end
+
+    if isfield(theta, 'KV') && ~isempty(theta.KV)
+        payoffV = max(v - theta.KV(:)', 0) * theta.aV(:);
+        theta_tensor = theta_tensor + reshape(payoffV, [1, nV, 1]);
+    end
+
+    if isfield(theta, 'K2') && ~isempty(theta.K2)
+        type2 = target_option_types(theta, 'Type2', numel(theta.K2));
+        a2_term = zeros(size(s2));
+        for i = 1:numel(theta.K2)
+            a2_term = a2_term + theta.a2(i) .* option_payoff_grid(s2, theta.K2(i), type2{i});
+        end
+        theta_tensor = theta_tensor + a2_term;
+    end
+
+    theta_tensor = theta_tensor ...
+        + theta.DeltaS .* (s2 - F12 .* S1) ...
+        + theta.DeltaL .* (Lratio - V.^2);
+
+    log_mu = -inf(size(prior.joint_mass));
+    positive_mass = prior.joint_mass > 0;
+    log_mu(positive_mass) = log(prior.joint_mass(positive_mass));
+    log_wm = log_mu + theta_tensor;
 end
 
 function F = phi_delta_system_fast(x, j, l, theta, s2, Lratio, mu_bar, F12, S1, V, prior)
@@ -269,7 +442,8 @@ function F = phi_delta_system_fast(x, j, l, theta, s2, Lratio, mu_bar, F12, S1, 
     % a2 payoff at this (j,l) slice
     if ~isempty(theta.K2)
         K2r  = theta.K2(:)';                             % [1 x nK2]
-        p2   = max(s2_jl - K2r, 0);                     % [nZ x nK2]
+        type2 = target_option_types(theta, 'Type2', numel(theta.K2));
+        p2   = option_payoff_matrix(s2_jl, K2r(:), type2); % [nZ x nK2]
         a2_term = p2 * theta.a2(:);                      % [nZ x 1]
     else
         a2_term = zeros(size(s2_jl));
@@ -278,16 +452,70 @@ function F = phi_delta_system_fast(x, j, l, theta, s2, Lratio, mu_bar, F12, S1, 
     v2  = prior.v_grid(l)^2;
     s1j = prior.s1_grid(j);
 
-    cond_exp = exp(cap_exp_arg(a2_term ...
-               + dS .* (s2_jl - F12*s1j) ...
-               + dL .* (L_jl  - v2)));
+    rS = s2_jl - F12*s1j;
+    rL = L_jl - v2;
+    cond_arg = a2_term + dS .* rS + dL .* rL;
+    cond_exp = exp(cap_exp_arg(cond_arg - max(cond_arg)));
 
-    % Normalize weights along k
+    % Normalize the prior bridge weights along k and solve the actual
+    % conditional expectation residuals. This has the same exact roots as the
+    % zero-numerator form, but gives the nonlinear solver the same scaled
+    % quantities that are reported in the methodology diagnostics.
     denom  = sum(mu_jl);
     cond_w = mu_jl / max(denom, eps);
+    tilted_w = cond_w .* cond_exp;
+    tilted_denom = max(sum(tilted_w), realmin('double'));
 
-    F = [ sum(cond_w .* (s2_jl - F12*s1j) .* cond_exp) ;
-          sum(cond_w .* (L_jl  - v2)      .* cond_exp) ];
+    F = [ sum(tilted_w .* rS) / tilted_denom ;
+          sum(tilted_w .* rL) / tilted_denom ];
+end
+
+function types = target_option_types(obj, field_name, n)
+    if n == 0
+        types = cell(0, 1);
+        return;
+    end
+    if isfield(obj, field_name) && ~isempty(obj.(field_name))
+        types = obj.(field_name);
+    else
+        types = repmat({'c'}, n, 1);
+    end
+
+    types = cellstr(lower(strtrim(string(types(:)))));
+    if numel(types) == 1 && n > 1
+        types = repmat(types, n, 1);
+    end
+    if numel(types) ~= n
+        error('%s must have length %d.', field_name, n);
+    end
+    if any(~ismember(types, {'c', 'p'}))
+        error('%s must contain only ''c'' or ''p''.', field_name);
+    end
+end
+
+function payoff = option_payoff_matrix(x, K, types)
+    x = x(:);
+    K = K(:);
+    types = target_option_types(struct('Type', {types}), 'Type', numel(K));
+
+    payoff = zeros(numel(x), numel(K));
+    is_call = strcmp(types, 'c');
+    if any(is_call)
+        payoff(:, is_call) = max(bsxfun(@minus, x, K(is_call)'), 0);
+    end
+    if any(~is_call)
+        payoff(:, ~is_call) = max(bsxfun(@minus, K(~is_call)', x), 0);
+    end
+end
+
+function payoff = option_payoff_grid(x, K, type)
+    if strcmpi(type, 'c')
+        payoff = max(x - K, 0);
+    elseif strcmpi(type, 'p')
+        payoff = max(K - x, 0);
+    else
+        error('Unknown option type: %s', type);
+    end
 end
 
 
@@ -532,6 +760,57 @@ function [xsol, info] = solve_2d_system(fun, x0, opts)
     info.method  = 'newton_fd';
     info.flag    = -1;
     info.resnorm = norm(fun(x));
+end
+
+function [xupd, info] = accept_damped_delta_update(fun, x0, xsol, info, opts)
+    F0 = fun(x0);
+    n0 = norm(F0);
+    if ~all(isfinite(xsol)) || ~isfinite(n0)
+        xupd = x0;
+        info.resnorm = n0;
+        info.accepted_alpha = 0;
+        info.accepted = false;
+        return;
+    end
+
+    dx = xsol - x0;
+    step_inf = max(abs(dx));
+    if isfinite(opts.delta_step_cap) && opts.delta_step_cap > 0 && step_inf > opts.delta_step_cap
+        dx = dx .* (opts.delta_step_cap / step_inf);
+    end
+
+    alpha = min(max(opts.delta_damping, 0), 1);
+    if alpha == 0
+        xupd = x0;
+        info.resnorm = n0;
+        info.accepted_alpha = 0;
+        info.accepted = true;
+        return;
+    end
+
+    best_x = x0;
+    best_norm = n0;
+    accepted = false;
+
+    for bt = 1:opts.delta_backtrack_max
+        x_try = x0 + alpha * dx;
+        F_try = fun(x_try);
+        n_try = norm(F_try);
+
+        if all(isfinite(x_try)) && isfinite(n_try) && n_try <= max(n0, opts.lm_tol)
+            best_x = x_try;
+            best_norm = n_try;
+            accepted = true;
+            break;
+        end
+
+        alpha = 0.5 * alpha;
+    end
+
+    xupd = best_x;
+    info.resnorm = best_norm;
+    info.accepted_alpha = alpha * double(accepted);
+    info.accepted = accepted;
 end
 
 

@@ -23,7 +23,7 @@ if ~exist(exp_dir, 'dir')
 end
 
 %% Configuration
-consistency_tol_abs = 5e-3;
+consistency_tol_rel = 1e-2;  % relative tolerance |LHS-RHS|/RHS for "consistency met"
 min_quotes_per_slice = 10;
 min_vix_tau_days = 14;
 max_dates_to_run = -1; % -1 = run all eligible dates, otherwise run the first N dates
@@ -64,7 +64,7 @@ for i = 1:height(rows)
         [res, status_msg] = evaluate_date_consistency( ...
             SPX_Opt, VIX_Opt, VIX_Fut, ...
             t_snap, tau_T_vix, tau_T_spx, tau_T2, ...
-            min_quotes_per_slice, min_vix_tau_days, consistency_tol_abs);
+            min_quotes_per_slice, min_vix_tau_days, consistency_tol_rel);
 
         n_results = n_results + 1;
         results(n_results) = res;
@@ -94,8 +94,8 @@ Results = sortrows(Results, 't');
 
 %% Save report and plots
 writetable(Results, fullfile(exp_dir, 'consistency_results.csv'));
-write_text_report(fullfile(exp_dir, 'consistency_report.txt'), Results, consistency_tol_abs);
-make_gap_timeseries_plot(Results, consistency_tol_abs, fullfile(exp_dir, 'consistency_gap_timeseries.png'));
+write_text_report(fullfile(exp_dir, 'consistency_report.txt'), Results, consistency_tol_rel);
+make_gap_timeseries_plot(Results, consistency_tol_rel, fullfile(exp_dir, 'consistency_gap_timeseries.png'));
 make_scatter_plot(Results, fullfile(exp_dir, 'consistency_scatter.png'));
 
 fprintf('\nSaved diagnostics to:\n');
@@ -119,6 +119,8 @@ function res = empty_result_row()
         'EL_gap_spx', NaN, ...
         'gap_vix_minus_spx', NaN, ...
         'abs_gap', NaN, ...
+        'rel_error', NaN, ...
+        'abs_rel_error', NaN, ...
         'is_met', false, ...
         'status', "", ...
         'message', "");
@@ -127,7 +129,7 @@ end
 function [res, status_msg] = evaluate_date_consistency( ...
     SPX_Opt, VIX_Opt, VIX_Fut, ...
     t_snap, tau_T_vix, tau_T_spx, tau_T2, ...
-    min_quotes_per_slice, min_vix_tau_days, consistency_tol_abs)
+    min_quotes_per_slice, min_vix_tau_days, consistency_tol_rel)
 
     res = empty_result_row();
     res.t = t_snap;
@@ -165,10 +167,18 @@ function [res, status_msg] = evaluate_date_consistency( ...
 
     F2 = S2_slice.F(1);
     EL_S2 = compute_log_contract_moment(S2_slice_cons, F2, res.delta);
+    % Methodology equation (49): E_1[L(F12*S1)] expands around F(t,T)
+    % but the constant term is L(F12*F(t,T)) = L(F(t,T+delta)).
+    % Therefore the log anchor here is F2, while the OTM split still comes
+    % from the S1 slice forward.
     EL_F12S1 = compute_log_contract_moment(S1_slice_cons, F2, res.delta);
     EL_gap_spx = EL_S2 - EL_F12S1;
 
     gap = EV2_vix - EL_gap_spx;
+    % Relative error of the necessary condition, (LHS - RHS) / RHS, with
+    % RHS = E_V[V^2]. Signed: positive means the SPX log-contract gap
+    % overstates variance relative to the VIX second moment.
+    rel_error = (EL_gap_spx - EV2_vix) / EV2_vix;
 
     res.nK1 = numel(unique(S1_slice.K));
     res.nKV = numel(unique(vix_calls.K));
@@ -181,7 +191,9 @@ function [res, status_msg] = evaluate_date_consistency( ...
     res.EL_gap_spx = EL_gap_spx;
     res.gap_vix_minus_spx = gap;
     res.abs_gap = abs(gap);
-    res.is_met = abs(gap) <= consistency_tol_abs;
+    res.rel_error = rel_error;
+    res.abs_rel_error = abs(rel_error);
+    res.is_met = abs(rel_error) <= consistency_tol_rel;
     res.status = "ok";
     res.message = "";
 
@@ -338,7 +350,7 @@ function dK = strike_increments(K)
     end
 end
 
-function write_text_report(fname, Results, consistency_tol_abs)
+function write_text_report(fname, Results, consistency_tol_rel)
     fid = fopen(fname, 'w');
     if fid == -1
         error('Could not open %s for writing.', fname);
@@ -350,8 +362,7 @@ function write_text_report(fname, Results, consistency_tol_abs)
     met_rows = ok_rows(ok_rows.is_met, :);
     fail_rows = ok_rows(~ok_rows.is_met, :);
     err_rows = Results(~strcmp(Results.status, "ok") & ~strcmp(Results.status, "skipped"), :);
-
-    fprintf(fid, 'Absolute tolerance for "met": %.6e\n\n', consistency_tol_abs);
+    fprintf(fid, 'Relative tolerance for "met": %.4g%% of E_V[V^2]  (|LHS-RHS|/RHS)\n\n', consistency_tol_rel * 100);
 
     fprintf(fid, '  total timestamps scanned  = %d\n', height(Results));
     fprintf(fid, '  successful evaluations    = %d\n', height(ok_rows));
@@ -365,8 +376,9 @@ function write_text_report(fname, Results, consistency_tol_abs)
         fprintf(fid, '  none\n');
     else
         for i = 1:height(met_rows)
-            fprintf(fid, '  %s | gap = %.6e | nK1=%d nKV=%d nK2=%d | S1=%s S2=%s\n', ...
+            fprintf(fid, '  %s | rel = %+.4g%% | gap = %.6e | nK1=%d nKV=%d nK2=%d | S1=%s S2=%s\n', ...
                 datestr(met_rows.t(i), 'yyyy-mm-dd HH:MM:SS'), ...
+                met_rows.rel_error(i) * 100, ...
                 met_rows.gap_vix_minus_spx(i), ...
                 met_rows.nK1(i), met_rows.nKV(i), met_rows.nK2(i), ...
                 char(met_rows.S1_source(i)), char(met_rows.S2_source(i)));
@@ -378,8 +390,9 @@ function write_text_report(fname, Results, consistency_tol_abs)
         fprintf(fid, '  none\n');
     else
         for i = 1:height(fail_rows)
-            fprintf(fid, '  %s | gap = %.6e | EV2=%.6e | SPXgap=%.6e | nK1=%d nKV=%d nK2=%d | S1=%s S2=%s\n', ...
+            fprintf(fid, '  %s | rel = %+.4g%% | gap = %.6e | EV2=%.6e | SPXgap=%.6e | nK1=%d nKV=%d nK2=%d | S1=%s S2=%s\n', ...
                 datestr(fail_rows.t(i), 'yyyy-mm-dd HH:MM:SS'), ...
+                fail_rows.rel_error(i) * 100, ...
                 fail_rows.gap_vix_minus_spx(i), ...
                 fail_rows.EV2_vix(i), ...
                 fail_rows.EL_gap_spx(i), ...
@@ -407,28 +420,30 @@ function write_text_report(fname, Results, consistency_tol_abs)
     end
 end
 
-function make_gap_timeseries_plot(Results, consistency_tol_abs, fname)
+function make_gap_timeseries_plot(Results, consistency_tol_rel, fname)
     ok_rows = Results(strcmp(Results.status, "ok"), :);
     if isempty(ok_rows)
         return;
     end
 
     x = datenum(ok_rows.t);
+    rel_pct = ok_rows.rel_error * 100;
+    tol_pct = consistency_tol_rel * 100;
 
     h = figure('Color', 'w', 'Position', [100 100 1300 500], 'Visible', 'off');
     hold on;
     yline(0, 'k-', 'LineWidth', 1);
-    yline(consistency_tol_abs, '--', 'Color', [0.6 0.6 0.6], 'LineWidth', 1);
-    yline(-consistency_tol_abs, '--', 'Color', [0.6 0.6 0.6], 'LineWidth', 1);
+    yline(tol_pct, '--', 'Color', [0.6 0.6 0.6], 'LineWidth', 1);
+    yline(-tol_pct, '--', 'Color', [0.6 0.6 0.6], 'LineWidth', 1);
 
     met_mask = ok_rows.is_met;
-    plot(x, ok_rows.gap_vix_minus_spx, '-', 'Color', [0.70 0.70 0.70], 'LineWidth', 0.75);
-    plot(x(met_mask), ok_rows.gap_vix_minus_spx(met_mask), 'o', ...
+    plot(x, rel_pct, '-', 'Color', [0.70 0.70 0.70], 'LineWidth', 0.75);
+    plot(x(met_mask), rel_pct(met_mask), 'o', ...
         'MarkerSize', 4, ...
         'MarkerFaceColor', [0.15 0.55 0.20], ...
         'MarkerEdgeColor', [0.15 0.55 0.20], ...
         'LineStyle', 'none');
-    plot(x(~met_mask), ok_rows.gap_vix_minus_spx(~met_mask), 'o', ...
+    plot(x(~met_mask), rel_pct(~met_mask), 'o', ...
         'MarkerSize', 4, ...
         'MarkerFaceColor', [0.80 0.20 0.20], ...
         'MarkerEdgeColor', [0.80 0.20 0.20], ...
@@ -436,10 +451,10 @@ function make_gap_timeseries_plot(Results, consistency_tol_abs, fname)
 
     datetick('x', 'yyyy-mm-dd', 'keeplimits');
     xtickangle(30);
-    title('Guyon Necessary-Condition Gap Over Time');
+    title('Guyon Necessary-Condition Relative Error Over Time');
     xlabel('Date');
-    ylabel('E_V[V^2] - (E_2[L(S2)] - E_1[L(F12 S1)])');
-    legend({'Zero gap', 'Tolerance', '', 'Gap', 'Met', 'Not met'}, 'Location', 'best');
+    ylabel('(E_2[L(S2)] - E_1[L(F12 S1)] - E_V[V^2]) / E_V[V^2]  [%]');
+    legend({'Zero error', 'Tolerance', '', 'Relative error', 'Met', 'Not met'}, 'Location', 'best');
     grid on;
 
     exportgraphics(h, fname, 'Resolution', 300);
