@@ -53,6 +53,23 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
     if ~isfield(opts,'tol_theta'),      opts.tol_theta = 1e-8; end
     if ~isfield(opts,'stop_on_theta'),  opts.stop_on_theta = false; end
 
+    % ---- Opt-in "practical" convergence state (off by default) --------------
+    % The strict rule above asks every residual to reach 1e-6 in ABSOLUTE price
+    % units. The arbitrage/consistency conditions (ProductPhi*DeltaS/DeltaL) do
+    % reach that, but the price marginals (C1,C2,CV) and the forwards (F1,FV)
+    % are quadrature-limited and cannot. This alternative judges the run as
+    % converged when:
+    %   - arbitrage (max|PhiDeltaS|) and consistency (max|PhiDeltaL|) <= tol_arb (1e-4)
+    %   - the SPX legs  |F1|, max|C1|, max|C2| <= halfspread_spx (1/2 bid-ask, 0.25)
+    %   - the VIX legs  |FV|, max|CV|          <= halfspread_vix (1/2 bid-ask, 0.05)
+    %   - mass stays strict at tol_mass (it is a pure normalization ~1e-15).
+    % Both criteria are always evaluated and stored; this flag only changes
+    % which one sets run_info.converged / stop_reason.
+    if ~isfield(opts,'use_practical_convergence'), opts.use_practical_convergence = false; end
+    if ~isfield(opts,'tol_arb'),        opts.tol_arb = 1e-4; end
+    if ~isfield(opts,'halfspread_spx'), opts.halfspread_spx = 0.25; end
+    if ~isfield(opts,'halfspread_vix'), opts.halfspread_vix = 0.05; end
+
     if ~isfield(opts,'step_opts'),      opts.step_opts = struct(); end
     if ~isfield(opts.step_opts,'verbose')
         opts.step_opts.verbose = opts.verbose;
@@ -111,7 +128,7 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
                 metrics.step_DeltaS, metrics.step_DeltaL);
         end
 
-        % Primary stopping rule: all constraint residuals small
+        % Strict stopping rule: all constraint residuals small (absolute 1e-6).
         constraints_ok = ...
             metrics.abs_mass    <= opts.tol_mass && ...
             metrics.abs_F1      <= opts.tol_F1 && ...
@@ -122,7 +139,28 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
             metrics.max_abs_DS  <= opts.tol_DS && ...
             metrics.max_abs_DL  <= opts.tol_DL;
 
-        if constraints_ok
+        % Practical stopping rule: arbitrage/consistency at tol_arb, the price
+        % marginals and forwards within half the bid-ask spread (per leg).
+        practical_ok = ...
+            metrics.abs_mass    <= opts.tol_mass     && ...
+            metrics.max_abs_DS  <= opts.tol_arb      && ...
+            metrics.max_abs_DL  <= opts.tol_arb      && ...
+            metrics.abs_F1      <= opts.halfspread_spx && ...
+            metrics.max_abs_C1  <= opts.halfspread_spx && ...
+            metrics.max_abs_C2  <= opts.halfspread_spx && ...
+            metrics.abs_FV      <= opts.halfspread_vix && ...
+            metrics.max_abs_CV  <= opts.halfspread_vix;
+
+        if opts.use_practical_convergence
+            if practical_ok
+                converged = true;
+                stop_reason = 'practical_tolerances_met';
+                if opts.verbose
+                    fprintf('\nConverged (practical): arbitrage/consistency <= %.1e, price legs within half bid-ask, at iteration %d.\n', opts.tol_arb, it);
+                end
+                break;
+            end
+        elseif constraints_ok
             converged = true;
             stop_reason = 'constraint_tolerances_met';
             if opts.verbose
@@ -159,6 +197,14 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
     run_info.final_metrics = metrics;
     run_info.last_step_info = last_step_info;
 
+    % Both convergence criteria, evaluated on the final iterate, for reporting.
+    run_info.use_practical_convergence = opts.use_practical_convergence;
+    run_info.strict_ok    = exist('constraints_ok','var') && constraints_ok;
+    run_info.practical_ok = exist('practical_ok','var')   && practical_ok;
+    run_info.tol_arb        = opts.tol_arb;
+    run_info.halfspread_spx = opts.halfspread_spx;
+    run_info.halfspread_vix = opts.halfspread_vix;
+
     if opts.store_history
         run_info.history = trim_history(history, it);
     else
@@ -171,6 +217,8 @@ function [theta, run_info] = run_guyon_joint_calibration(prior, theta0, targets,
         fprintf('  converged   : %d\n', converged);
         fprintf('  stop_reason : %s\n', stop_reason);
         fprintf('  n_iter      : %d\n', it);
+        fprintf('  strict_ok    (all <= 1e-6)         : %d\n', run_info.strict_ok);
+        fprintf('  practical_ok (arb<=%.0e, half-spread): %d\n', opts.tol_arb, run_info.practical_ok);
         fprintf('=============================================\n');
     end
 end

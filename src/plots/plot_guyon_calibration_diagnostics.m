@@ -68,6 +68,11 @@ function diag = plot_guyon_calibration_diagnostics(prior, theta, spx1, vix, spx2
     if ~isfield(opts,'visible'), opts.visible = 'off'; end
     if ~isfield(opts,'savePNG'), opts.savePNG = true; end
     if ~isfield(opts,'activeMassRelTol'), opts.activeMassRelTol = 1e-6; end
+    % Optional x-axis zoom on the smile (row 1) + price (row 2) panels, e.g. to
+    % Guyon's published strike window. Default [] = no zoom (unchanged behaviour).
+    if ~isfield(opts,'xlim_spx1'), opts.xlim_spx1 = []; end
+    if ~isfield(opts,'xlim_vix'),  opts.xlim_vix  = []; end
+    if ~isfield(opts,'xlim_spx2'), opts.xlim_spx2 = []; end
 
     if ~exist(opts.figDir, 'dir')
         mkdir(opts.figDir);
@@ -430,6 +435,11 @@ function diag = plot_guyon_calibration_diagnostics(prior, theta, spx1, vix, spx2
                      diag.max_abs_martingale, diag.max_abs_consistency), ...
                      'FontSize', 14, 'FontWeight', 'bold');
 
+    % Optional zoom of the smile + price rows to a strike window (refit y too).
+    if ~isempty(opts.xlim_spx1), zoom_axis_to_x(3,3,1, opts.xlim_spx1); zoom_axis_to_x(3,3,4, opts.xlim_spx1); end
+    if ~isempty(opts.xlim_vix),  zoom_axis_to_x(3,3,2, opts.xlim_vix);  zoom_axis_to_x(3,3,5, opts.xlim_vix);  end
+    if ~isempty(opts.xlim_spx2), zoom_axis_to_x(3,3,3, opts.xlim_spx2); zoom_axis_to_x(3,3,6, opts.xlim_spx2); end
+
     if opts.savePNG
         print(hfig, fullfile(opts.figDir, [opts.figName, '.png']), '-dpng', '-r300');
     end
@@ -694,6 +704,28 @@ function F = spx2_forward_from_inputs(spx)
     else
         r = -log(max(spx.DF, eps)) / max(spx.T, eps);
         F = spx.S0 * exp((r - spx.q) * spx.T);
+    end
+end
+
+function zoom_axis_to_x(nr, nc, idx, win)
+%ZOOM_AXIS_TO_X  Set xlim on subplot(nr,nc,idx) to win and refit ylim to the
+%   data visible inside that window (ignores xline/ConstantLine objects).
+    ax = subplot(nr, nc, idx);
+    xlim(ax, win);
+    ylo = inf; yhi = -inf;
+    ch = get(ax, 'Children');
+    for c = 1:numel(ch)
+        if isprop(ch(c), 'XData') && isprop(ch(c), 'YData')
+            x = ch(c).XData(:); y = ch(c).YData(:);
+            in = x >= win(1) & x <= win(2) & isfinite(y);
+            if any(in)
+                ylo = min(ylo, min(y(in))); yhi = max(yhi, max(y(in)));
+            end
+        end
+    end
+    if isfinite(ylo) && isfinite(yhi) && yhi > ylo
+        pad = 0.05 * (yhi - ylo);
+        ylim(ax, [ylo - pad, yhi + pad]);
     end
 end
 

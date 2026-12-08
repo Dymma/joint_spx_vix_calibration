@@ -8,7 +8,28 @@ addpath(genpath('src'));
 
 %% Define the experiment we want to make
 
-exp_name = '500iter_2018_08_01_phase16_market_interp_spx';
+% Run controls (env-driven so they survive the `clear` above; all optional):
+%   SNAP_DATE     = 'yyyy-MM-dd HH:mm:ss' snapshot to calibrate (default
+%                   2018-08-01 15:45:00). Must be eligible in
+%                   MarketData.EligibleSnapshots. For ALL eligible dates at once
+%                   use batch_run_all.m instead of this single-date script.
+%   PRIOR_VARIANT = 'floor' (default; build_guyon_prior_tailaware with a v_lo
+%                   floor that removes the degenerate near-zero-vol cells that
+%                   leave the consistency dual DeltaL unidentified) | 'nofloor'
+%                   (build_guyon_prior_from_marginals, no floor).
+%   MAX_ITER      = outer-iteration budget (default 500).
+snap_str = getenv('SNAP_DATE');
+if isempty(snap_str), snap_str = '2018-08-01 15:45:00'; end
+t_snap = datetime(snap_str, 'InputFormat', 'yyyy-MM-dd HH:mm:ss');
+
+prior_variant = getenv('PRIOR_VARIANT');
+if isempty(prior_variant), prior_variant = 'floor'; end
+useVloFloor = strcmpi(prior_variant, 'floor');
+
+max_iter_env = str2double(getenv('MAX_ITER'));
+if ~isfinite(max_iter_env) || max_iter_env < 1, max_iter_env = 500; end
+
+exp_name = [datestr(t_snap, 'yyyy_mm_dd') '_' lower(prior_variant)];
 exp_root = 'exps';
 exp_dir = fullfile(exp_root, exp_name);
 if ~exist(exp_root, 'dir')
@@ -19,7 +40,6 @@ if ~exist(exp_dir, 'dir')
 end
 
 %% load data
-t_snap = datetime('2018-08-01 15:45:00', 'InputFormat', 'yyyy-MM-dd HH:mm:ss');
 load('data/AllData.mat', 'MarketData');
 
 SPX_Opt = MarketData.SPX_Opt;
@@ -230,15 +250,56 @@ targets.finite_consistency_raw = finite_consistency_from_targets(targets, F_1, F
 fprintf('\n--- Finite Target Consistency Check (raw selected targets) ---\n');
 print_finite_consistency(targets.finite_consistency_raw);
 
+% Model-free consistency: the TRUE eq-(39) basis from raw OTM option prices,
+% with NO density fit, tail extrapolation, or finite-strike replication. The
+% finite check above is biased by all three (smile-fit left-tail + coarse
+% wing quadrature) and on this date even flips the sign of the gap, so this
+% is the number to report. eq-(39): (X2-X1)/delta == E[V^2].
+mf_spx1 = struct('K', Kmkt_1(:), 'o', Vmarket_1(:), 'type', {OptType_1(:)}, 'F', F_1, 'DF', DF_1);
+mf_spx2 = struct('K', Kmkt_2(:), 'o', Vmarket_2(:), 'type', {OptType_2(:)}, 'F', F_2, 'DF', DF_2);
+mf_vix  = struct('K', VIX_slice.K(:) / 100, 'o', VIX_slice.mid(:) / 100, ...
+                 'type', {cellstr(string(VIX_slice.opt_type(:)))}, 'F', Fvix / 100, 'DF', DF_vix);
+targets.modelfree_consistency = modelfree_consistency_check(mf_spx1, mf_spx2, mf_vix, T_1, T_2);
+mf = targets.modelfree_consistency;
+fprintf('\n--- Model-Free Consistency Check (raw OTM prices, no density fit) ---\n');
+fprintf('  SPX fwd var [T1,T2] (LHS)     = %.8f\n', mf.spx_fwd_var);
+fprintf('  VIX E[V^2]          (RHS)     = %.8f  (Fvix^2 = %.8f)\n', mf.EV2, mf.Fvix2);
+fprintf('  eq-39 rel error (LHS-RHS)/RHS = %+.4f%%   [finite check reported %+.4f%%]\n', ...
+    100*mf.rel_error, 100*targets.finite_consistency_raw.rel_error);
+
 % Finite consistency is reported but NOT enforced: the joint calibration
 % uses the raw fitted VIX marginal and the raw selected VIX targets. Any
 % eq-39 inconsistency is left in place (to be treated separately).
 q_vix_for_joint = q_opt_vix;
 
-prior = build_guyon_prior_from_marginals( ...
-    xgrid_1,           q_opt_1, ...
-    xgrid_vix / 100,   q_vix_for_joint * 100, ...
-    F_1, F_2, T_1, T_2, optsPrior);
+if useVloFloor
+    % Tail-aware V-grid: floor v_lo to remove the near-zero-vol cells where the
+    % S2 bridge is a point mass and the consistency dual DeltaL is unidentified.
+    % IMPORTANT: this is the ONLY change vs the working unfloored config. We keep
+    % alpha_v = alpha so the UPPER V bound stays at the 1-alpha quantile (~0.68 on
+    % this date); the deep SPX put wing is fattened by high-vol-of-vol states, so
+    % an aggressive v_hi cap (e.g. 1.3*max VIX strike = 0.55) starves them and
+    % DEEPENS the put-wing belly. v_hi_cap is left only as a guard against the
+    % fabricated ~126% VIX tail.
+    vmin_strike = min(Kmkt_vix) / 100;
+    optsPrior.alpha_s1   = optsPrior.alpha;
+    optsPrior.alpha_v    = optsPrior.alpha;     % keep wide upper V tail (do NOT shrink to 1e-5)
+    optsPrior.v_hi_cap   = 1.5;                  % non-binding guard only
+    optsPrior.v_lo_floor = 0.50 * vmin_strike;   % remove ONLY degenerate near-zero-vol cells
+    fprintf('Prior variant = FLOOR | v_lo_floor=%.4f v_hi_cap=%.4f alpha_v=%.0e (only change vs nofloor = v_lo floor)\n', ...
+        optsPrior.v_lo_floor, optsPrior.v_hi_cap, optsPrior.alpha_v);
+    prior = build_guyon_prior_tailaware( ...
+        xgrid_1,           q_opt_1, ...
+        xgrid_vix / 100,   q_vix_for_joint * 100, ...
+        F_1, F_2, T_1, T_2, optsPrior);
+else
+    fprintf('Prior variant = NOFLOOR | build_guyon_prior_from_marginals, alpha=%.0e (current behaviour)\n', ...
+        optsPrior.alpha);
+    prior = build_guyon_prior_from_marginals( ...
+        xgrid_1,           q_opt_1, ...
+        xgrid_vix / 100,   q_vix_for_joint * 100, ...
+        F_1, F_2, T_1, T_2, optsPrior);
+end
 
 %% Filter targets based on Grid Bounds
 fprintf('\n--- Grid Bounds Check ---\n');
@@ -318,7 +379,7 @@ fprintf('  max |PhiDeltaL|          = %.6e\n', initial_audit.max_abs_DL);
 
 %% 4. Sinkhorn driver
 optsRun = struct();
-optsRun.max_iter = 500;
+optsRun.max_iter = max_iter_env;
 optsRun.verbose = true;
 optsRun.store_history = true;
 optsRun.tol_mass = 1e-6;
@@ -329,18 +390,25 @@ optsRun.tol_CV = 1e-6;
 optsRun.tol_C2 = 1e-6;
 optsRun.tol_DS = 1e-6;
 optsRun.tol_DL = 1e-6;
+% Practical convergence: arbitrage/consistency at 1e-4; price legs (F1,C1,C2 /
+% FV,CV) within half the bid-ask spread (SPX 0.25, VIX 0.05). The strict 1e-6
+% rule is unreachable for the quadrature-limited price marginals.
+optsRun.use_practical_convergence = true;
+optsRun.tol_arb        = 1e-4;
+optsRun.halfspread_spx = 0.25;
+optsRun.halfspread_vix = 0.05;
 optsRun.step_opts = struct();
 optsRun.step_opts.verbose = true;
 optsRun.step_opts.delta_damping = 1;
 optsRun.step_opts.delta_backtrack_max = 12;
 optsRun.step_opts.delta_step_cap = Inf;   % Methodology-correct (Vidal Nunes Remark 3 step 7): pure LM, no cap.
 optsRun.step_opts.final_c_normalization = true;  % Phase 4 setting: keep joint mass = 1 at end of every outer iter (prevents drift).
-optsRun.step_opts.scalar_damping = 0.7;   % Phase 4 setting: damping suppresses the per-block coupling cycle.
+optsRun.step_opts.scalar_damping = 1.0;   % UNDAMPED (Guyon pure Sinkhorn): full coordinate steps for ~100-iter convergence.
 optsRun.step_opts.dS0_damping    = 1.0;   % linear payoff: full step is safe
 optsRun.step_opts.dV0_damping    = 1.0;   % linear payoff: full step is safe
-optsRun.step_opts.a1_damping     = 0.5;   % Phase 4 setting
-optsRun.step_opts.aV_damping     = 0.5;   % Phase 4 setting
-optsRun.step_opts.a2_damping     = 0.5;   % Phase 4 setting
+optsRun.step_opts.a1_damping     = 1.0;   % UNDAMPED (was 0.5 Phase-4)
+optsRun.step_opts.aV_damping     = 1.0;   % UNDAMPED (was 0.5 Phase-4)
+optsRun.step_opts.a2_damping     = 1.0;   % UNDAMPED (was 0.5 Phase-4): full S2 dual step
 optsRun.step_opts.final_marginal_sweeps = 5;     % Phase 4 setting: re-close S1/V scalars after each Delta solve.
 optsRun.step_opts.fzero_tol = 1e-12;
 optsRun.step_opts.root_max_expand = 40;
@@ -434,6 +502,13 @@ write_consistency_check( ...
 write_experiment_summary( ...
     fullfile(exp_dir, 'summary.txt'), exp_root, exp_name, t_snap, tau_T_vix, tau_T_spx, tau_T2, ...
     optsPrior, optsRun, run_info, prior, targets, diag);
+
+%% Save run state for re-plotting (e.g. Guyon-strike figures)
+save(fullfile(exp_dir, 'run_state.mat'), 'prior', 'theta_star', 'run_info', ...
+     'spx1Diag', 'vixDiag', 'spx2Diag', 'targets', ...
+     'xgrid_1', 'q_opt_1', 'xgrid_2', 'q_opt_2', 'xgrid_vix', 'q_opt_vix', ...
+     'F_1', 'F_2', 'Fvix', 'DF_1', 'DF_2', 'DF_vix', ...
+     'T_1', 'T_2', 'T_vix', 'S0_1', 'S0_2', 'q_1', 'q_2');
 
 function write_experiment_log(log_path, exp_name, t_snap, tau_T_vix, tau_T_spx, tau_T2, ...
     optsPrior, optsRun, run_info, prior, targets, diag, initial_audit)
